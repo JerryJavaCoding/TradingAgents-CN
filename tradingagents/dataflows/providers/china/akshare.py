@@ -1188,9 +1188,155 @@ class AKShareProvider(BaseStockDataProvider):
                 "error": str(e)
             }
 
+    def get_ths_stock_news_sync(self, symbol: str, limit: int = 15) -> Optional[pd.DataFrame]:
+        """
+        获取同花顺个股新闻（同步版本）
+        通过直接请求同花顺网站获取个股页面新闻
+
+        Args:
+            symbol: 股票代码（6位数字）
+            limit: 返回数量限制
+
+        Returns:
+            新闻 DataFrame 或 None
+        """
+        if not self.is_available():
+            return None
+
+        try:
+            import requests
+            import json
+            import time
+            from urllib.parse import quote
+
+            symbol_6 = symbol.zfill(6)
+            self.logger.info(f"📰 获取同花顺个股新闻: {symbol_6}")
+
+            # 同花顺搜索接口
+            headers = {
+                'User-Agent': ('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) '
+                               'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'),
+                'Referer': f'https://basic.10jqka.com.cn/{symbol_6}/',
+            }
+
+            news_data = []
+
+            # 尝试同花顺个股新闻API
+            try:
+                url = f'https://search.10jqka.com.cn/search?type=stock&keyword={symbol_6}'
+                resp = requests.get(url, headers=headers, timeout=10)
+                if resp.status_code == 200:
+                    data = resp.json()
+                    items = data.get('list', data.get('data', []))
+                    if isinstance(items, list):
+                        for item in items[:limit]:
+                            news_data.append({
+                                '新闻标题': item.get('title', ''),
+                                '新闻内容': item.get('abstract', item.get('content', '')),
+                                '发布时间': item.get('pubdate', item.get('time', '')),
+                                '新闻来源': '同花顺',
+                                '新闻链接': item.get('url', ''),
+                            })
+            except Exception as e:
+                self.logger.debug(f"📰 同花顺搜索接口失败: {e}")
+
+            # 备用：直接抓取个股页面新闻
+            if not news_data:
+                try:
+                    import re
+                    url = f'https://basic.10jqka.com.cn/{symbol_6}/'
+                    resp = requests.get(url, headers=headers, timeout=10)
+                    if resp.status_code == 200 and resp.text:
+                        # 尝试从页面中提取新闻链接
+                        news_links = re.findall(
+                            r'<a[^>]*href="(https?://[^"]*10jqka[^"]*)"[^>]*>([^<]{10,100})</a>',
+                            resp.text
+                        )
+                        seen_titles = set()
+                        for link, title in news_links[:limit * 2]:
+                            title = title.strip()
+                            if title in seen_titles or len(title) < 8:
+                                continue
+                            seen_titles.add(title)
+                            news_data.append({
+                                '新闻标题': title,
+                                '新闻内容': '',
+                                '发布时间': '',
+                                '新闻来源': '同花顺',
+                                '新闻链接': link,
+                            })
+                            if len(news_data) >= limit:
+                                break
+                except Exception as e:
+                    self.logger.debug(f"📰 同花顺页面抓取失败: {e}")
+
+            if news_data:
+                df = pd.DataFrame(news_data)
+                df['数据来源'] = '同花顺'
+                self.logger.info(f"✅ {symbol} 同花顺新闻获取成功: {len(df)} 条")
+                return df
+            else:
+                self.logger.warning(f"⚠️ {symbol} 同花顺未获取到新闻")
+                return None
+
+        except Exception as e:
+            self.logger.error(f"❌ 同花顺新闻获取失败: {e}")
+            return None
+
+    def _merge_news_dedup(self, em_df: Optional[pd.DataFrame], ths_df: Optional[pd.DataFrame]) -> Optional[pd.DataFrame]:
+        """
+        合并东方财富和同花顺新闻，按标题去重
+
+        Args:
+            em_df: 东方财富新闻 DataFrame
+            ths_df: 同花顺新闻 DataFrame
+
+        Returns:
+            合并去重后的 DataFrame
+        """
+        import pandas as pd
+
+        dfs = []
+        if em_df is not None and not em_df.empty:
+            dfs.append(em_df)
+        if ths_df is not None and not ths_df.empty:
+            dfs.append(ths_df)
+
+        if not dfs:
+            return None
+
+        merged = pd.concat(dfs, ignore_index=True)
+
+        # 确保有标题列进行去重
+        title_col = None
+        for col in ['新闻标题', '标题', 'title']:
+            if col in merged.columns:
+                title_col = col
+                break
+
+        if title_col:
+            # 简单去重：标题完全相同
+            merged = merged.drop_duplicates(subset=[title_col], keep='first')
+
+        # 按时间排序（如果有时间列）
+        time_col = None
+        for col in ['发布时间', '时间', 'date']:
+            if col in merged.columns:
+                time_col = col
+                break
+
+        if time_col:
+            try:
+                merged = merged.sort_values(by=time_col, ascending=False)
+            except Exception:
+                pass
+
+        return merged.reset_index(drop=True)
+
     def get_stock_news_sync(self, symbol: str = None, limit: int = 10) -> Optional[pd.DataFrame]:
         """
         获取股票新闻（同步版本，返回原始 DataFrame）
+        同时从东方财富和同花顺获取，合并去重
 
         Args:
             symbol: 股票代码，为None时获取市场新闻
@@ -1214,14 +1360,14 @@ class AKShareProvider(BaseStockDataProvider):
                 # 标准化股票代码
                 symbol_6 = symbol.zfill(6)
 
-                # 获取东方财富个股新闻，添加重试机制
+                # 1. 获取东方财富个股新闻，添加重试机制
                 max_retries = 3
                 retry_delay = 1  # 秒
-                news_df = None
+                em_df = None
 
                 for attempt in range(max_retries):
                     try:
-                        news_df = ak.stock_news_em(symbol=symbol_6)
+                        em_df = ak.stock_news_em(symbol=symbol_6)
                         break  # 成功则跳出重试循环
                     except json.JSONDecodeError as e:
                         if attempt < max_retries - 1:
@@ -1230,20 +1376,37 @@ class AKShareProvider(BaseStockDataProvider):
                             retry_delay *= 2  # 指数退避
                         else:
                             self.logger.error(f"❌ {symbol} 获取新闻失败(JSON解析错误): {e}")
-                            return None
+                            em_df = None
                     except Exception as e:
                         if attempt < max_retries - 1:
                             self.logger.warning(f"⚠️ {symbol} 第{attempt+1}次获取新闻失败: {e}，{retry_delay}秒后重试...")
                             time.sleep(retry_delay)
                             retry_delay *= 2
                         else:
-                            raise
+                            self.logger.error(f"❌ {symbol} 东方财富新闻获取失败: {e}")
+                            em_df = None
 
-                if news_df is not None and not news_df.empty:
-                    self.logger.info(f"✅ {symbol} AKShare新闻获取成功: {len(news_df)} 条")
-                    return news_df.head(limit) if limit else news_df
+                if em_df is not None and not em_df.empty:
+                    self.logger.info(f"✅ {symbol} 东方财富新闻获取成功: {len(em_df)} 条")
+
+                # 2. 获取同花顺个股新闻（补充数据源）
+                ths_df = None
+                try:
+                    ths_df = self.get_ths_stock_news_sync(symbol_6, limit=limit)
+                except Exception as e:
+                    self.logger.warning(f"⚠️ {symbol} 同花顺新闻获取失败（不影响主流程）: {e}")
+
+                # 3. 合并去重
+                merged_df = self._merge_news_dedup(em_df, ths_df)
+
+                if merged_df is not None and not merged_df.empty:
+                    self.logger.info(f"✅ {symbol} 新闻合并完成: {len(merged_df)} 条（东方财富: {len(em_df) if em_df is not None and not em_df.empty else 0}条, 同花顺: {len(ths_df) if ths_df is not None and not ths_df.empty else 0}条）")
+                    return merged_df.head(limit) if limit else merged_df
+                elif em_df is not None and not em_df.empty:
+                    # 合并失败时至少返回东方财富数据
+                    return em_df.head(limit) if limit else em_df
                 else:
-                    self.logger.warning(f"⚠️ {symbol} 未获取到AKShare新闻数据")
+                    self.logger.warning(f"⚠️ {symbol} 所有新闻源均未获取到数据")
                     return None
             else:
                 # 获取市场新闻

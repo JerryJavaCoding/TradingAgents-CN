@@ -386,7 +386,54 @@ class RealtimeNewsAggregator:
             except Exception as ak_e:
                 logger.error(f"[中文财经新闻] 获取东方财富新闻失败: {ak_e}")
 
-            # 2. 财联社RSS (如果可用)
+            # 2. 同花顺个股新闻（补充数据源）
+            try:
+                if '.' not in ticker:
+                    logger.info(f"[中文财经新闻] 尝试获取同花顺个股新闻")
+                    ths_start_time = datetime.now(ZoneInfo(get_timezone_name()))
+
+                    from tradingagents.dataflows.providers.china.akshare import AKShareProvider
+                    provider = AKShareProvider()
+                    ths_df = provider.get_ths_stock_news_sync(ticker, limit=15)
+
+                    if ths_df is not None and not ths_df.empty:
+                        logger.info(f"[中文财经新闻] 同花顺返回 {len(ths_df)} 条新闻")
+                        for _, row in ths_df.iterrows():
+                            try:
+                                title = row.get('新闻标题', row.get('标题', ''))
+                                content = row.get('新闻内容', row.get('内容', ''))
+                                time_str = str(row.get('发布时间', row.get('时间', '')))
+
+                                try:
+                                    publish_time = datetime.strptime(time_str, '%Y-%m-%d %H:%M:%S').replace(tzinfo=ZoneInfo(get_timezone_name()))
+                                except Exception:
+                                    try:
+                                        publish_time = datetime.strptime(time_str, '%Y-%m-%d').replace(tzinfo=ZoneInfo(get_timezone_name()))
+                                    except Exception:
+                                        publish_time = datetime.now(ZoneInfo(get_timezone_name()))
+
+                                if publish_time < datetime.now(ZoneInfo(get_timezone_name())) - timedelta(hours=hours_back):
+                                    continue
+
+                                urgency = self._assess_news_urgency(title, content)
+                                news_items.append(NewsItem(
+                                    title=title,
+                                    content=content,
+                                    source='同花顺',
+                                    publish_time=publish_time,
+                                    url=row.get('新闻链接', row.get('链接', '')),
+                                    urgency=urgency,
+                                    relevance_score=self._calculate_relevance(title, ticker)
+                                ))
+                            except Exception as item_e:
+                                logger.debug(f"[中文财经新闻] 处理同花顺新闻失败: {item_e}")
+
+                    ths_time = (datetime.now(ZoneInfo(get_timezone_name())) - ths_start_time).total_seconds()
+                    logger.info(f"[中文财经新闻] 同花顺新闻获取完成，耗时: {ths_time:.2f}秒")
+            except Exception as ths_e:
+                logger.warning(f"[中文财经新闻] 同花顺新闻获取失败（不影响主流程）: {ths_e}")
+
+            # 3. 财联社RSS (如果可用)
             logger.info(f"[中文财经新闻] 开始获取财联社RSS新闻")
             rss_start_time = datetime.now(ZoneInfo(get_timezone_name()))
             rss_sources = [

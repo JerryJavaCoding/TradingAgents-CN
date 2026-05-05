@@ -424,6 +424,19 @@ class OptimizedChinaDataProvider:
         industry_info = self._get_industry_info(symbol)
         logger.debug(f"🔍 [股票代码追踪] _get_industry_info 返回结果: {industry_info}")
 
+        # 获取最近一期财报摘要（所有级别均包含）
+        financial_report_section = ""
+        try:
+            from tradingagents.dataflows.news.financial_report import FinancialReportFetcher
+            report_fetcher = FinancialReportFetcher()
+            financial_report_section = report_fetcher.get_latest_financial_report(symbol)
+            if financial_report_section:
+                logger.info(f"✅ [财报摘要] {symbol} 最近财报摘要获取成功")
+            else:
+                logger.info(f"⚠️ [财报摘要] {symbol} 未获取到财报摘要")
+        except Exception as e:
+            logger.warning(f"⚠️ [财报摘要] 获取失败（不影响主流程）: {e}")
+
         # 尝试获取财务指标，如果失败则返回简化的基本面报告
         logger.debug(f"🔍 [股票代码追踪] 调用 _estimate_financial_metrics，传入参数: '{symbol}'")
         try:
@@ -433,7 +446,7 @@ class OptimizedChinaDataProvider:
             logger.warning(f"⚠️ [基本面分析] 无法获取财务指标: {e}")
             logger.info(f"📊 [基本面分析] 返回简化的基本面报告（无财务指标）")
 
-            # 返回简化的基本面报告（不包含财务指标）
+            # 返回简化的基本面报告（包含财报摘要）
             simplified_report = f"""# 中国A股基本面分析报告 - {symbol} (简化版)
 
 ## 📊 基本信息
@@ -447,16 +460,15 @@ class OptimizedChinaDataProvider:
 ## 📈 行业分析
 {industry_info.get('analysis', '暂无行业分析')}
 
+{financial_report_section}
+
 ## ⚠️ 数据说明
-由于无法获取完整的财务数据，本报告仅包含基本价格信息和行业分析。
-建议：
-1. 查看公司最新财报获取详细财务数据
-2. 关注行业整体走势
-3. 结合技术分析进行综合判断
+由于无法获取完整的财务指标数据，以上报告包含基本价格信息、行业分析和最近财报摘要。
+建议结合技术分析进行综合判断。
 
 ---
 **生成时间**: {datetime.now(ZoneInfo(get_timezone_name())).strftime('%Y-%m-%d %H:%M:%S')}
-**数据来源**: 基础市场数据
+**数据来源**: 基础市场数据 + 同花顺财报
 """
             return simplified_report.strip()
 
@@ -477,7 +489,7 @@ class OptimizedChinaDataProvider:
 
         # 根据分析模块级别调整报告内容
         logger.debug(f"🔍 [基本面分析] 使用分析模块级别: {analysis_modules}")
-        
+
         if analysis_modules == "basic":
             # 基础模式：只包含核心财务指标
             report = f"""# 中国A股基本面分析报告 - {symbol} (基础版)
@@ -501,6 +513,7 @@ class OptimizedChinaDataProvider:
 - **基本面评分**: {financial_estimates['fundamental_score']}/10
 - **风险等级**: {financial_estimates['risk_level']}
 
+{financial_report_section}
 ---
 **重要声明**: 本报告基于公开数据和模型估算生成，仅供参考，不构成投资建议。
 **数据来源**: {data_source if data_source else "多源数据"}数据接口
@@ -560,6 +573,7 @@ class OptimizedChinaDataProvider:
 
 {self._generate_investment_advice(financial_estimates, industry_info)}
 
+{financial_report_section}
 ---
 **重要声明**: 本报告基于公开数据和模型估算生成，仅供参考，不构成投资建议。
 **数据来源**: {data_source if data_source else "多源数据"}数据接口
@@ -668,6 +682,7 @@ class OptimizedChinaDataProvider:
 - **仓位建议**：根据风险承受能力合理配置仓位
 - **关注指标**：重点关注ROE、PE、现金流等核心指标
 
+{financial_report_section}
 ---
 **重要声明**: 本报告基于公开数据和模型估算生成，仅供参考，不构成投资建议。
 实际投资决策请结合最新财报数据和专业分析师意见。
