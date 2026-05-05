@@ -128,7 +128,7 @@
                     class="analyst-card"
                     :class="{ 
                       active: analysisForm.selectedAnalysts.includes(analyst.name),
-                      disabled: analyst.name === '社媒分析师' && analysisForm.market === 'A股'
+                      disabled: false
                     }"
                     @click="toggleAnalyst(analyst.name)"
                   >
@@ -151,10 +151,10 @@
                 
                 <!-- A股提示 -->
                 <el-alert
-                  v-if="analysisForm.market === 'A股'"
-                  title="A股市场暂不支持社媒分析（国内数据源限制）"
-                  type="info"
-                  :closable="false"
+                  v-if="analysisForm.market === 'A股' && !analysisForm.selectedAnalysts.includes('社媒分析师')"
+                  title="A股市场社媒分析已支持（数据源：东方财富+股吧）"
+                  type="success"
+                  :closable="true"
                   style="margin-top: 12px"
                 />
               </div>
@@ -892,10 +892,6 @@ const fetchStockInfo = () => {
 
 // 切换分析师
 const toggleAnalyst = (analystName: string) => {
-  if (analystName === '社媒分析师' && analysisForm.market === 'A股') {
-    return
-  }
-
   const index = analysisForm.selectedAnalysts.indexOf(analystName)
   if (index > -1) {
     analysisForm.selectedAnalysts.splice(index, 1)

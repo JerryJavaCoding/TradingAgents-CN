@@ -165,6 +165,11 @@ def _create_provider_pair(
     quick_extra_kwargs = quick_extra_kwargs or {}
     deep_extra_kwargs = deep_extra_kwargs or {}
 
+    # Pass reasoning_effort from config to deep model if present
+    reasoning_effort = config.get("reasoning_effort")
+    if reasoning_effort:
+        deep_extra_kwargs.setdefault("reasoning_effort", reasoning_effort)
+
     deep_llm = create_llm_by_provider(
         provider=provider,
         model=config["deep_think_llm"],
@@ -257,6 +262,10 @@ class TradingAgentsGraph:
                 api_key=self.config.get("quick_api_key")  # 🔥 传递 API Key
             )
 
+            deep_extra = {}
+            if self.config.get("reasoning_effort"):
+                deep_extra["reasoning_effort"] = self.config["reasoning_effort"]
+
             self.deep_thinking_llm = create_llm_by_provider(
                 provider=normalized_deep_provider,
                 model=self.config["deep_think_llm"],
@@ -264,7 +273,8 @@ class TradingAgentsGraph:
                 temperature=deep_temperature,
                 max_tokens=deep_max_tokens,
                 timeout=deep_timeout,
-                api_key=self.config.get("deep_api_key")  # 🔥 传递 API Key
+                api_key=self.config.get("deep_api_key"),  # 🔥 传递 API Key
+                **deep_extra,
             )
 
             logger.info(f"✅ [混合模式] LLM 实例创建成功")
